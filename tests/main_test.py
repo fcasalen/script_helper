@@ -1,141 +1,178 @@
-from script_helper.main import collect_packages_by_author_email, cli
-from contextlib import redirect_stdout
-from unittest.mock import MagicMock, patch
+from types import SimpleNamespace
+from unittest.mock import Mock
+
 import pytest
-import io
-import sys
-import json
-import os
 
-@pytest.fixture
-def mock_metadata_files(tmp_path):
-    """
-    Creates a temporary directory structure with mock .dist-info directories and METADATA files.
-    """
-    dist_info_1 = tmp_path / "package1-1.0.dist-info"
-    dist_info_1.mkdir()
-    metadata_1 = dist_info_1 / "METADATA"
-    metadata_1.write_text(
-        "Metadata-Version: 2.1\n"
-        "Name: package1\n"
-        "Version: 1.0\n"
-        "Summary: A test package\n"
-        "Author: Test Author\n"
-        "Author-email: test@example.com\n"
-        'entry_points: ={"console_scripts": ["test=test.main:cli]}"'
+from src.script_helper.main import collect_packages
+
+
+def test_collect_packages_requires_string_emails():
+    with pytest.raises(AssertionError, match="All target emails must be strings"):
+        collect_packages([123])
+
+
+def test_collect_packages_requires_valid_email_addresses():
+    with pytest.raises(
+        AssertionError, match="All target emails must be valid email addresses"
+    ):
+        collect_packages(["invalid-email"])
+
+
+def test_collect_packages_enriches_metadata_with_utils(monkeypatch):
+    metadata = {
+        "Name": "demo-package",
+        "Author-email": "Author@Example.com",
+        "Version": "2.0.0",
+        "Description": "package description",
+    }
+    distribution = SimpleNamespace(
+        metadata=metadata,
+        entry_points=[
+            SimpleNamespace(group="console_scripts", name="demo", value="demo:main")
+        ],
+    )
+    extract_code_blocks = Mock(
+        return_value=[
+            {"language": "python", "code": "raw python"},
+            {"language": "bash", "code": "raw bash"},
+        ]
+    )
+    filter_usage_lines = Mock(side_effect=["filtered python", ""])
+
+    monkeypatch.setattr("src.script_helper.main.distributions", lambda: [distribution])
+    monkeypatch.setattr(
+        "src.script_helper.main.utils.extract_code_blocks", extract_code_blocks
+    )
+    monkeypatch.setattr(
+        "src.script_helper.main.utils.filter_usage_lines", filter_usage_lines
     )
 
-    dist_info_2 = tmp_path / "package2-2.0.dist-info"
-    dist_info_2.mkdir()
-    metadata_2 = dist_info_2 / "METADATA"
-    metadata_2.write_text(
-        "Metadata-Version: 2.1\n"
-        "Name: package2\n"
-        "Version: 2.0\n"
-        "Summary: Another test package\n"
-        "Author: Another Author\n"
-        "Author-email: another@example.com\n"
-    )
+    packages = collect_packages()
 
-    return tmp_path
-
-def test_collect_packages_by_author_email_valid_email(mock_metadata_files):
-    mock_entry_point = MagicMock()
-    mock_entry_point.name = "test_entry_point"
-    mock_entry_point.dist = MagicMock()
-    mock_entry_point.dist.name = "package1"
-    target_emails = ["test@example.com"]
-    with patch("importlib.metadata.entry_points", return_value=[mock_entry_point]):
-        result = collect_packages_by_author_email(target_emails, str(mock_metadata_files))
-    assert len(result) == 1
-    assert "package1" in result
-    assert result["package1"]["Version"] == "1.0"
-    assert result["package1"]["Author-email"] == "test@example.com"
-    assert result["package1"]["entry_points"] == ["test_entry_point"]
-
-def test_collect_packages_by_author_email_multiple_emails(mock_metadata_files):
-    target_emails = ["test@example.com", "another@example.com"]
-    result = collect_packages_by_author_email(target_emails, str(mock_metadata_files))
-    assert len(result) == 2
-    assert "package1" in result
-    assert "package2" in result
-
-def test_collect_packages_by_author_email_no_matching_email(mock_metadata_files):
-    target_emails = ["nomatch@example.com"]
-    result = collect_packages_by_author_email(target_emails, str(mock_metadata_files))
-    assert len(result) == 0
-
-def test_collect_packages_by_author_email_invalid_folder():
-    with pytest.raises(AssertionError, match="Folder .* does not exist"):
-        collect_packages_by_author_email(["test@example.com"], "non_existent_folder")
-
-def test_collect_packages_by_author_email_invalid_email_format(mock_metadata_files):
-    with pytest.raises(AssertionError, match="All target emails must be valid email addresses"):
-        collect_packages_by_author_email(["invalid-email"], str(mock_metadata_files))
-
-def test_cli_valid_email(mock_metadata_files):
-    output = io.StringIO()
-    sys.argv = ['script_helper/main.py', "--emails", "test@example.com", "--python_packages_folder", str(mock_metadata_files)]
-    with redirect_stdout(output):
-        cli()
-    captured = output.getvalue()
-    assert "Found 1 packages by test@example.com:" in captured
-    assert "package1:" in captured
-    assert "Version: 1.0" in captured
-    assert "Summary: A test package" in captured
-
-def test_cli_all_email(mock_metadata_files):
-    output = io.StringIO()
-    sys.argv = ['script_helper/main.py', "--python_packages_folder", str(mock_metadata_files)]
-    with redirect_stdout(output):
-        cli()
-    captured = output.getvalue()
-    assert "Found 2 packages:" in captured
-    assert "package1:" in captured
-    assert "Version: 1.0" in captured
-    assert "Summary: A test package" in captured
-    assert "package2:" in captured
-    assert "Version: 1.0" in captured
-    assert "Summary: Another test package" in captured
-
-def test_cli_multiple_emails(mock_metadata_files):
-    output = io.StringIO()
-    sys.argv = ['script_helper/main.py', "--emails", "test@example.com", "another@example.com", "--python_packages_folder", str(mock_metadata_files)]
-    with redirect_stdout(output):
-        cli()
-    captured = output.getvalue()
-    assert "Found 2 packages by test@example.com, another@example.com:" in captured
-    assert "package1:" in captured
-    assert "Version: 1.0" in captured
-    assert "Summary: A test package" in captured
-    assert "package2:" in captured
-    assert "Version: 1.0" in captured
-    assert "Summary: Another test package" in captured
-
-def test_cli_no_matching_email(mock_metadata_files):
-    output = io.StringIO()
-    sys.argv = ['script_helper/main.py', "--emails", "test2@example.com", "--python_packages_folder", str(mock_metadata_files)]
-    with redirect_stdout(output):
-        cli()
-    captured = output.getvalue()
-    assert "Found 0 packages by test2@example.com:" in captured
-
-def test_cli_save_json(mock_metadata_files):
-    if os.path.exists('packages.json'):
-        os.remove('packages.json')
-    sys.argv = ['script_helper/main.py', "--emails", "test@example.com", "--python_packages_folder", str(mock_metadata_files), '--save_json']
-    cli()
-    with open('packages.json', 'r', encoding='utf-8') as f:
-        data = json.load(f)
-    assert data == {
-        'package1': {
-            'Author': 'Test Author',
-            'Author-email': 'test@example.com',
-            'Metadata-Version': '2.1',
-            'Name': 'package1',
-            'Summary': 'A test package',
-            'Version': '1.0',
-            'entry_points': []
+    extract_code_blocks.assert_called_once_with("package description")
+    assert filter_usage_lines.call_args_list == [
+        (("raw python",), {}),
+        (("raw bash",), {}),
+    ]
+    assert packages == {
+        "demo-package": {
+            "Name": "demo-package",
+            "Author-email": "Author@Example.com",
+            "Version": "2.0.0",
+            "Description": "package description",
+            "entry_points": ["console_scripts: demo = demo:main"],
+            "usage_examples": [{"language": "python", "code": "filtered python"}],
         }
     }
-    os.remove('packages.json')
+
+
+def test_collect_packages_filters_by_email_and_handles_entry_point_errors(monkeypatch):
+    skipped_distribution = SimpleNamespace(
+        metadata={
+            "Name": "skip-me",
+            "Author-email": "skip@example.com",
+            "Description": "skip",
+        },
+        entry_points=[],
+    )
+
+    class BrokenDistribution:
+        def __init__(self):
+            self.metadata = {
+                "Author-email": "keep@example.com",
+                "Description": "keep description",
+            }
+
+        @property
+        def entry_points(self):
+            raise RuntimeError("broken entry points")
+
+    broken_distribution = BrokenDistribution()
+    extract_code_blocks = Mock(return_value=[])
+    filter_usage_lines = Mock()
+
+    monkeypatch.setattr(
+        "src.script_helper.main.distributions",
+        lambda: [skipped_distribution, broken_distribution],
+    )
+    monkeypatch.setattr(
+        "src.script_helper.main.utils.extract_code_blocks", extract_code_blocks
+    )
+    monkeypatch.setattr(
+        "src.script_helper.main.utils.filter_usage_lines", filter_usage_lines
+    )
+
+    packages = collect_packages(["KEEP@example.com"])
+
+    extract_code_blocks.assert_called_once_with("keep description")
+    filter_usage_lines.assert_not_called()
+    assert packages == {
+        "unknown": {
+            "Author-email": "keep@example.com",
+            "Description": "keep description",
+            "entry_points": [],
+            "usage_examples": [],
+        }
+    }
+
+
+def test_collect_packages_with_given_packages(monkeypatch):
+    metadata = {
+        "Name": "demo-package",
+        "Author-email": "Author@Example.com",
+        "Version": "2.0.0",
+        "Description": "package description",
+    }
+    distribution = SimpleNamespace(
+        metadata=metadata,
+        entry_points=[
+            SimpleNamespace(group="console_scripts", name="demo", value="demo:main")
+        ],
+    )
+    metadata_1 = {
+        "Name": "demo-package_1",
+        "Author-email": "Author_1@Example.com",
+        "Version": "2.0.0",
+        "Description": "package_1 description",
+    }
+    distribution_1 = SimpleNamespace(
+        metadata=metadata_1,
+        entry_points=[
+            SimpleNamespace(group="console_scripts", name="demo", value="demo:main")
+        ],
+    )
+    extract_code_blocks = Mock(
+        return_value=[
+            {"language": "python", "code": "raw python"},
+            {"language": "bash", "code": "raw bash"},
+        ]
+    )
+    filter_usage_lines = Mock(side_effect=["filtered python", ""])
+
+    monkeypatch.setattr(
+        "src.script_helper.main.distributions", lambda: [distribution, distribution_1]
+    )
+    monkeypatch.setattr(
+        "src.script_helper.main.utils.extract_code_blocks", extract_code_blocks
+    )
+    monkeypatch.setattr(
+        "src.script_helper.main.utils.filter_usage_lines", filter_usage_lines
+    )
+
+    packages = collect_packages(package_names=["demo-package"])
+
+    extract_code_blocks.assert_called_once_with("package description")
+    assert filter_usage_lines.call_args_list == [
+        (("raw python",), {}),
+        (("raw bash",), {}),
+    ]
+    assert packages == {
+        "demo-package": {
+            "Name": "demo-package",
+            "Author-email": "Author@Example.com",
+            "Version": "2.0.0",
+            "Description": "package description",
+            "entry_points": ["console_scripts: demo = demo:main"],
+            "usage_examples": [{"language": "python", "code": "filtered python"}],
+        }
+    }
